@@ -1,10 +1,39 @@
 const express = require('express');
-const { db, Project, Task } = require('./database/setup');
+const { db, User, Project, Task } = require('./database/setup');
+const bcrypt = require('bcrypt');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
 // Middleware
+
+const session = require('express-session');
+
+app.use (session({
+    secret: process.env.SESSION_SECRET,
+    resave: false,
+    saveUninitialized: false,
+    cookie: {
+        secure: false, // Set to true if using HTTPS
+        maxAge: 24 * 60 * 60 * 1000
+    }
+}));
+
+function requireAuth(req, res, next) {
+    if (req.session && req.session.userId) {
+        req.user = {
+            id: req.session.userId,
+            name: req.session.userName,
+            email: req.session.userEmail
+        };
+        next();
+    } else {
+        res.status(401).json({ 
+            error: 'Authentication required. Please log in.' 
+        });
+    }
+}
+
 app.use(express.json());
 
 // Test database connection
@@ -19,10 +48,96 @@ async function testConnection() {
 
 testConnection();
 
+// USER ROUTES
+
+// POST /api/users - Create new user
+app.post('/api/users', async (req, res) => {
+    try {
+        const { name, email, password } = req.body;
+
+        // Check if user with this email already exists
+        const existingUser = await User.findOne({ where: { email } });
+        if (existingUser) {
+            return res.status(400).json({ error: 'User with this email already exists' });
+        }
+
+        // Hash password before storing
+        const saltRounds = 10;
+        const hashedPassword = await bcrypt.hash(password, saltRounds);
+
+        // Create new user with hashed password
+        const newUser = await User.create({
+            name,
+            email,
+            password: hashedPassword // store the hashed password
+        });
+
+        // Return success
+        res.status(201).json({ message: 'User created successfully', 
+            user: { 
+                id: newUser.id, 
+                name: newUser.name, 
+                email: newUser.email 
+            } 
+        });
+    } catch (error) {
+        console.error('Error creating user:', error);
+        res.status(500).json({ error: 'Failed to create user' });
+    }
+});
+
+// POST /api/login - User login with session creation
+app.post('/api/login', async (req, res) => {
+    try {
+        const { email, password } = req.body;
+
+        // Find user by email
+        const user = await User.findOne({ where: { email } });
+        if (!user) {
+            return res.status(400).json({ error: 'Invalid email or password' });
+        }
+
+        // Compare provided password with stored hashed password
+        const isValidPassword = await bcrypt.compare(password, user.password);
+        if (!isValidPassword) {
+            return res.status(400).json({ error: 'Invalid email or password' });
+        }
+
+        // Password correct, create session
+        req.session.userId = user.id;
+        req.session.userName = user.name;
+        req.session.userEmail = user.email;
+
+        res.json({ message: 'Login successful',
+            user: {
+                id: user.id,
+                name: user.name,
+                email: user.email
+            }
+        });
+
+    } catch (error) {
+        console.error('Error during login:', error);
+        res.status(500).json({ error: 'Failed to login' });
+    }
+});
+
+// POST /api/logout - User logout with session destruction
+app.post('/api/logout', (req, res) => {
+    req.session.destroy(err => {
+        if (err) {
+            console.error('Error during logout:', err);
+            return res.status(500).json({ error: 'Failed to logout' });
+        }
+
+        res.json({ message: 'Logout successful' });
+    });
+});
+
 // PROJECT ROUTES
 
 // GET /api/projects - Get all projects
-app.get('/api/projects', async (req, res) => {
+app.get('/api/projects', requireAuth, async (req, res) => {
     try {
         const projects = await Project.findAll();
         res.json(projects);
@@ -33,7 +148,7 @@ app.get('/api/projects', async (req, res) => {
 });
 
 // GET /api/projects/:id - Get project by ID
-app.get('/api/projects/:id', async (req, res) => {
+app.get('/api/projects/:id', requireAuth, async (req, res) => {
     try {
         const project = await Project.findByPk(req.params.id);
         
@@ -49,7 +164,7 @@ app.get('/api/projects/:id', async (req, res) => {
 });
 
 // POST /api/projects - Create new project
-app.post('/api/projects', async (req, res) => {
+app.post('/api/projects', requireAuth, async (req, res) => {
     try {
         const { name, description, status, dueDate } = req.body;
         
@@ -68,7 +183,7 @@ app.post('/api/projects', async (req, res) => {
 });
 
 // PUT /api/projects/:id - Update existing project
-app.put('/api/projects/:id', async (req, res) => {
+app.put('/api/projects/:id', requireAuth, async (req, res) => {
     try {
         const { name, description, status, dueDate } = req.body;
         
